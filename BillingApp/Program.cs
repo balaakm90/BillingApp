@@ -1,4 +1,4 @@
-using BillingApp.Forms.Purchases;
+using BillingApp.Forms.Dashboard;
 
 namespace BillingApp;
 
@@ -8,6 +8,6 @@ internal static class Program
     private static void Main()
     {
         ApplicationConfiguration.Initialize();
-        Application.Run(new PurchaseForm());
+        Application.Run(new DashboardForm());
     }
 }

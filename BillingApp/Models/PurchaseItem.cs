@@ -8,6 +8,8 @@ public class PurchaseItem
 
     public decimal Quantity { get; set; }
 
+    public decimal? AvailableQuantity { get; set; }
+
     public decimal PurchasePrice { get; set; }
 
     public decimal SellingPrice { get; set; }
