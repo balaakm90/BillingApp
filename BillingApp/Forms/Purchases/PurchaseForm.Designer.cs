@@ -611,6 +611,14 @@ namespace BillingApp.Forms.Purchases
                 },
                 new DataGridViewTextBoxColumn
                 {
+                    Name = "AvailableQuantity",
+                    DataPropertyName = "AvailableQuantity",
+                    HeaderText = "On Hand",
+                    DefaultCellStyle = new DataGridViewCellStyle { Format = "N2" },
+                    SortMode = DataGridViewColumnSortMode.NotSortable
+                },
+                new DataGridViewTextBoxColumn
+                {
                     Name = "PurchasePrice",
                     DataPropertyName = "PurchasePrice",
                     HeaderText = "Purchase Price",

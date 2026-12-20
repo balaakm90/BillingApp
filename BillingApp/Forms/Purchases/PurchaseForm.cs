@@ -1,6 +1,8 @@
 ﻿using System;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Windows.Forms;
 using BillingApp.Models;
 using BillingApp.Services;
@@ -10,8 +12,9 @@ namespace BillingApp.Forms.Purchases
     public partial class PurchaseForm : Form
     {
         private readonly PurchaseService purchaseService = new();
-
+        private readonly PurchaseItemStore purchaseItemStore = new();
         private readonly BindingList<PurchaseItem> items = new();
+        private bool storageReady = true;
 
         private int nextId = 1;
         private int? editingId;
@@ -19,7 +22,23 @@ namespace BillingApp.Forms.Purchases
         public PurchaseForm()
         {
             InitializeComponent();
+
+            try
+            {
+                foreach (PurchaseItem item in purchaseItemStore.LoadItems())
+                    items.Add(item);
+
+                nextId = items.Count == 0 ? 1 : items.Max(item => item.Id) + 1;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+            {
+                storageReady = false;
+                btnAdd.Enabled = false;
+                ShowStorageError(exception);
+            }
+
             dgvItems.DataSource = items;
+            UpdateGrandTotal();
 
             numQuantity.ValueChanged += (_, _) => CalculateTotal();
             numPurchasePrice.ValueChanged += (_, _) => CalculateTotal();
@@ -73,35 +92,64 @@ namespace BillingApp.Forms.Purchases
                 SellingPrice = numSellingPrice.Value,
                 MRP = numMRP.Value,
                 GST = numGST.Value,
+                AvailableQuantity = numQuantity.Value,
                 Total = purchaseService.CalculateTotal(numQuantity.Value, numPurchasePrice.Value, numGST.Value)
             };
         }
 
         private void SaveItem()
         {
-            PurchaseItem item = CreateItem(editingId ?? nextId);
+            if (!storageReady)
+                return;
 
+            PurchaseItem item = CreateItem(editingId ?? nextId);
             string? error = purchaseService.ValidateItem(item);
 
             if (error != null)
             {
                 ShowWarning(error, "Validation");
-
                 if (string.IsNullOrWhiteSpace(txtProduct.Text))
                     txtProduct.Focus();
-
                 return;
             }
 
-            if (editingId.HasValue)
+            List<PurchaseItem> updatedItems = items.ToList();
+            int updatedIndex = -1;
+
+            if (editingId is int id)
             {
-                if (!TryUpdateItem(item))
+                updatedIndex = updatedItems.FindIndex(existingItem => existingItem.Id == id);
+                if (updatedIndex < 0)
                 {
                     ShowWarning("Selected item was not found.", "Update Failed");
                     ClearProductFields();
                     return;
                 }
+
+                PurchaseItem existingItem = updatedItems[updatedIndex];
+                decimal availableQuantity = existingItem.AvailableQuantity ?? existingItem.Quantity;
+                decimal soldQuantity = existingItem.Quantity - availableQuantity;
+
+                if (item.Quantity < soldQuantity)
+                {
+                    ShowWarning("Purchase quantity cannot be lower than the quantity already sold.", "Invalid Quantity");
+                    return;
+                }
+
+                item.AvailableQuantity = availableQuantity + item.Quantity - existingItem.Quantity;
+                updatedItems[updatedIndex] = item;
             }
+            else
+            {
+                item.AvailableQuantity = item.Quantity;
+                updatedItems.Add(item);
+            }
+
+            if (!TryPersistItems(updatedItems))
+                return;
+
+            if (updatedIndex >= 0)
+                items[updatedIndex] = item;
             else
             {
                 items.Add(item);
@@ -112,19 +160,6 @@ namespace BillingApp.Forms.Purchases
             dgvItems.Refresh();
             ClearProductFields();
             txtProduct.Focus();
-        }
-
-        private bool TryUpdateItem(PurchaseItem item)
-        {
-            if (editingId is not int id)
-                return false;
-
-            PurchaseItem? existing = items.FirstOrDefault(existingItem => existingItem.Id == id);
-            if (existing == null)
-                return false;
-
-            items[items.IndexOf(existing)] = item;
-            return true;
         }
 
         private void DgvItems_CellDoubleClick(object? sender, DataGridViewCellEventArgs e)
@@ -174,6 +209,13 @@ namespace BillingApp.Forms.Purchases
                 is not PurchaseItem item)
                 return;
 
+            decimal soldQuantity = item.Quantity - (item.AvailableQuantity ?? item.Quantity);
+            if (soldQuantity > 0)
+            {
+                ShowWarning("This purchase contains quantity that has already been sold and cannot be deleted.", "Purchase In Use");
+                return;
+            }
+
             var result = MessageBox.Show(
                 $"Are you sure you want to delete '{item.ProductName}'?",
                 "Confirm Delete",
@@ -183,12 +225,14 @@ namespace BillingApp.Forms.Purchases
             if (result != DialogResult.Yes)
                 return;
 
+            List<PurchaseItem> updatedItems = items.Where(existingItem => existingItem.Id != item.Id).ToList();
+            if (!TryPersistItems(updatedItems))
+                return;
+
             items.Remove(item);
 
             if (editingId == item.Id)
-            {
                 ClearProductFields();
-            }
 
             UpdateGrandTotal();
             dgvItems.Refresh();
@@ -220,13 +264,32 @@ namespace BillingApp.Forms.Purchases
             btnAdd.Text = isEditing ? "Update Item" : "Add Item";
         }
 
-        private void ShowWarning(string message, string title)
+        private bool TryPersistItems(IEnumerable<PurchaseItem> updatedItems)
+        {
+            try
+            {
+                purchaseItemStore.SaveItems(updatedItems);
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+            {
+                ShowStorageError(exception);
+                return false;
+            }
+        }
+
+        private void ShowStorageError(Exception exception)
         {
             MessageBox.Show(
-                message,
-                title,
+                $"Purchased items could not be read or saved at:\n{purchaseItemStore.FilePath}\n\n{exception.Message}",
+                "Purchase Storage Error",
                 MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
+                MessageBoxIcon.Error);
+        }
+
+        private void ShowWarning(string message, string title)
+        {
+            MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 }
